@@ -1,6 +1,3 @@
-import dotenv from 'dotenv';
-dotenv.config();
-
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -14,8 +11,26 @@ import session from 'express-session';
 import passport from 'passport';
 import { Strategy as LocalStrategy } from 'passport-local';
 import { v4 as uuidv4 } from 'uuid';
-
-// local bot helpers (must exist)
+import config from './config.js';
+import {
+  readFileSafe,
+  writeFileSafe,
+  appendJson,
+  readTransportFees,
+  readFaqs,
+  writeFaqs,
+  readFees,
+  writeFees,
+  readActivities,
+  writeActivities,
+  readMeta,
+  writeMeta,
+  readUsers,
+  writeUsers,
+  readPayments,
+  writePayments,
+  savePayment
+} from './data.js';
 import { handleMessage } from './bot/gpt.js';
 import {
   saveUserMessage,
@@ -31,82 +46,20 @@ const { Client, LocalAuth } = pkg;
 // --- paths ---
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const BOT_DATA_DIR = path.join(__dirname, 'bot');
-const VOLUME_DIR = process.env.SESSION_DIR || path.join(__dirname, '.wwebjs_auth');
+const BOT_DATA_DIR = config.botDataDir;
+const VOLUME_DIR = config.volumeDir;
 if (!fs.existsSync(BOT_DATA_DIR)) fs.mkdirSync(BOT_DATA_DIR, { recursive: true });
 if (!fs.existsSync(VOLUME_DIR)) fs.mkdirSync(VOLUME_DIR, { recursive: true });
 
 // init files
-const filesToInit = [
-  'business.json',
-  'chats.json',
-  'payments.json',
-  'contacts.json',
-  'broadcasts.json',
-  'faqs.json',
-  'fees.json',
-  'activities.json',
-  'transport.json',
-  'meta.json',
-  'users.json',
-  'qr.json'
-];
-for (const f of filesToInit) {
+for (const f of config.filesToInit) {
   const p = path.join(BOT_DATA_DIR, f);
   if (!fs.existsSync(p)) {
-    let init = '[]';
-    if (f === 'business.json' || f === 'fees.json' || f === 'activities.json' || f === 'meta.json' || f === 'users.json' || f === 'qr.json') init = '{}';
-    if (f === 'faqs.json') init = '[]';
-    if (f === 'payments.json') init = '[]';
-    fs.writeFileSync(p, init);
+    fs.writeFileSync(p, config.initFileType[f] || '[]');
   }
-}
-
-// --- safe JSON helpers (repair corrupted files) ---
-function readFileSafe(filename, fallback) {
-  const full = path.join(BOT_DATA_DIR, filename);
-  try {
-    if (!fs.existsSync(full)) return fallback;
-    const raw = fs.readFileSync(full, 'utf8');
-    if (!raw) return fallback;
-    return JSON.parse(raw);
-  } catch (e) {
-    console.error(`readFileSafe: parse error for ${filename}:`, e.message);
-    // move corrupt file aside and create a fresh fallback
-    try {
-      const corruptPath = full + '.corrupt.' + Date.now();
-      fs.renameSync(full, corruptPath);
-      console.warn(`Moved corrupted ${filename} -> ${corruptPath}`);
-    } catch (renameErr) {
-      console.warn('Failed to move corrupt file:', renameErr.message);
-    }
-    try { fs.writeFileSync(full, JSON.stringify(fallback, null, 2)); } catch (w) { console.error('Failed to write fallback', w.message); }
-    return fallback;
-  }
-}
-function writeFileSafe(filename, obj) {
-  const full = path.join(BOT_DATA_DIR, filename);
-  try {
-    fs.writeFileSync(full, JSON.stringify(obj, null, 2));
-    return true;
-  } catch (e) {
-    console.error('writeFileSafe error', filename, e.message);
-    return false;
-  }
-}
-function appendJson(filename, item) {
-  const arr = readFileSafe(filename, []);
-  arr.push(item);
-  writeFileSafe(filename, arr);
 }
 
 // --- simple users (file-based) ---
-function readUsers() {
-  return readFileSafe('users.json', []);
-}
-function writeUsers(users) {
-  return writeFileSafe('users.json', users);
-}
 async function createUser({ username, password, role = 'admin' }) {
   const users = readUsers();
   if (users.find(u => u.username.toLowerCase() === username.toLowerCase())) throw new Error('user exists');
@@ -121,11 +74,9 @@ async function createUser({ username, password, role = 'admin' }) {
 (async () => {
   try {
     const users = readUsers();
-    if ((!users || users.length === 0) && process.env.AUTO_CREATE_ADMIN === '1') {
-      const user = process.env.ADMIN_USER || 'admin';
-      const pass = process.env.ADMIN_PASS || 'changeme';
-      console.warn('AUTO_CREATE_ADMIN is set — creating default admin:', user);
-      await createUser({ username: user, password: pass, role: 'admin' });
+    if ((!users || users.length === 0) && config.autoCreateAdmin) {
+      console.warn('AUTO_CREATE_ADMIN is set — creating default admin:', config.adminUser);
+      await createUser({ username: config.adminUser, password: config.adminPass, role: 'admin' });
       console.warn('Default admin created. Change the password or disable AUTO_CREATE_ADMIN in production.');
     }
   } catch (e) {
@@ -135,9 +86,8 @@ async function createUser({ username, password, role = 'admin' }) {
 
 // --- passport local auth setup ---
 const app = express();
-const SESSION_SECRET = process.env.SESSION_SECRET || 'dev_session_secret_change_me';
 app.use(session({
-  secret: SESSION_SECRET,
+  secret: config.sessionSecret,
   resave: false,
   saveUninitialized: false,
   cookie: { httpOnly: true, secure: process.env.NODE_ENV === 'production' }
@@ -199,7 +149,7 @@ let isClientReady = false;
 const client = new Client({
   authStrategy: new LocalAuth({ dataPath: VOLUME_DIR }),
   puppeteer: {
-    executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || '/usr/bin/chromium',
+    executablePath: config.puppeteerExecutablePath,
     headless: true,
     args: [
       '--no-sandbox',
@@ -242,10 +192,9 @@ function faqMatches(text, question) {
 }
 
 // transport lookup
-const transportFile = path.join(BOT_DATA_DIR, 'transport.json');
 function findTransportFee(text) {
   try {
-    const fees = readFileSafe('transport.json', []);
+    const fees = readTransportFees();
     const t = String(text || '').toLowerCase();
     for (const fee of fees) {
       const route = String(fee.route || '').toLowerCase();
@@ -258,16 +207,6 @@ function findTransportFee(text) {
     }
   } catch (e) { console.warn('findTransportFee error', e.message); }
   return null;
-}
-
-// save/update payment
-function savePayment(paymentObj) {
-  const payments = readFileSafe('payments.json', []);
-  if (paymentObj.checkout_request_id) {
-    const idx = payments.findIndex(p => p.checkout_request_id === paymentObj.checkout_request_id);
-    if (idx !== -1) { payments[idx] = { ...payments[idx], ...paymentObj }; writeFileSafe('payments.json', payments); return payments[idx]; }
-  }
-  payments.push(paymentObj); writeFileSafe('payments.json', payments); return paymentObj;
 }
 
 // ---------- Main message handler ----------
@@ -317,10 +256,10 @@ client.on('message', async (msg) => {
     if (transportReply) { await msg.reply(transportReply); appendJson('chats.json', { number, from: 'bot', text: transportReply, timestamp: new Date().toISOString() }); await saveUserMessage(number, 'bot', transportReply); return; }
 
     // load school data
-    const faqs = readFileSafe('faqs.json', []);
-    const fees = readFileSafe('fees.json', {});
-    const activities = readFileSafe('activities.json', {});
-    const meta = readFileSafe('meta.json', {});
+    const faqs = readFaqs();
+    const fees = readFees();
+    const activities = readActivities();
+    const meta = readMeta();
 
     // 2) FAQ matching
     for (const f of faqs) {
@@ -339,25 +278,37 @@ client.on('message', async (msg) => {
     // 3) fees lookup
     const lowered = text.toLowerCase();
     let feeMatched = null;
-    for (const cls of Object.keys(fees || {})) {
-      const clsLower = cls.toLowerCase();
-      if (lowered.includes(clsLower) || lowered.includes(clsLower.replace(/\s+/g, ''))) { feeMatched = { cls, amount: fees[cls] }; break; }
-      const digits = cls.match(/\d+/);
-      if (digits && lowered.includes(digits[0])) { feeMatched = { cls, amount: fees[cls] }; break; }
+
+    if (Array.isArray(fees)) {
+        for (const fee of fees) {
+            const className = (fee.class || '').toLowerCase();
+            if (className && lowered.includes(className)) {
+                feeMatched = fee;
+                break;
+            }
+            const digits = className.match(/\d+/);
+            if (digits && lowered.includes(digits[0])) {
+                feeMatched = fee;
+                break;
+            }
+        }
     }
+
     if (feeMatched) {
-      const reply = `💰 Fees for ${feeMatched.cls}: ${feeMatched.amount}\n\nℹ️ Info last updated: ${meta.last_updated || 'unknown'}`;
-      await msg.reply(reply);
-      appendJson('chats.json', { number, from: 'bot', text: reply, timestamp: new Date().toISOString() });
-      await saveUserMessage(number, 'bot', reply);
-      return;
+        const reply = `💰 Fees for ${feeMatched.class}:\n- Term 1: ${feeMatched.term1}\n- Term 2: ${feeMatched.term2}\n- Term 3: ${feeMatched.term3}\n- *Total: ${feeMatched.total}*\n\nℹ️ Info last updated: ${meta.last_updated || 'unknown'}`;
+        await msg.reply(reply);
+        appendJson('chats.json', { number, from: 'bot', text: reply, timestamp: new Date().toISOString() });
+        await saveUserMessage(number, 'bot', reply);
+        return;
     } else if (lowered.includes('fee') || lowered.includes('fees')) {
-      const summary = Object.entries(fees || {}).map(([k,v]) => `${k}: ${v}`).join('\n') || 'No fees set.';
-      const reply = `💰 School Fees:\n${summary}\n\nℹ️ Info last updated: ${meta.last_updated || 'unknown'}`;
-      await msg.reply(reply);
-      appendJson('chats.json', { number, from: 'bot', text: reply, timestamp: new Date().toISOString() });
-      await saveUserMessage(number, 'bot', reply);
-      return;
+        const summary = Array.isArray(fees) && fees.length > 0
+            ? fees.map(fee => `*${fee.class}*: ${fee.total} (Term 1: ${fee.term1}, Term 2: ${fee.term2}, Term 3: ${fee.term3})`).join('\n')
+            : 'No fees set.';
+        const reply = `💰 School Fees:\n${summary}\n\nℹ️ Info last updated: ${meta.last_updated || 'unknown'}`;
+        await msg.reply(reply);
+        appendJson('chats.json', { number, from: 'bot', text: reply, timestamp: new Date().toISOString() });
+        await saveUserMessage(number, 'bot', reply);
+        return;
     }
 
     // 4) activities keywords
@@ -414,13 +365,13 @@ app.get('/logout', (req, res) => { req.logout(() => res.redirect('/login')); });
 
 // Root/dashboard home (requires auth)
 app.get('/', isAuthenticated, (req, res) => {
-  res.render('index', { lastUpdated: readFileSafe('meta.json', {}).last_updated || null });
+  res.render('index', { lastUpdated: readMeta().last_updated || null });
 });
 
 // Business editor
 app.get('/business', isAuthenticated, (req, res) => {
   const biz = readFileSafe('business.json', { opening_hours: '', location: '', contact: '', price_list: {} });
-  res.render('business', { biz, lastUpdated: readFileSafe('meta.json', {}).last_updated || null });
+  res.render('business', { biz, lastUpdated: readMeta().last_updated || null });
 });
 app.post('/business', isAuthenticated, (req, res) => {
   const updated = { opening_hours: req.body.opening_hours || '', location: req.body.location || '', contact: req.body.contact || '', price_list: {} };
@@ -428,7 +379,7 @@ app.post('/business', isAuthenticated, (req, res) => {
   const prices = Array.isArray(req.body.prices) ? req.body.prices : (req.body.prices ? [req.body.prices] : []);
   services.forEach((svc, i) => { if (svc) updated.price_list[svc] = prices[i] || ''; });
   writeFileSafe('business.json', updated);
-  const meta = readFileSafe('meta.json', {}); meta.last_updated = new Date().toISOString(); writeFileSafe('meta.json', meta);
+  const meta = readMeta(); meta.last_updated = new Date().toISOString(); writeMeta(meta);
   res.redirect('/business');
 });
 
@@ -444,7 +395,7 @@ app.get('/qr', async (req, res) => {
 // Chatlogs (requires auth)
 app.get('/chatlogs', isAuthenticated, async (req, res) => {
   try {
-    const { data } = await axios.get((process.env.DJANGO_BASE || 'http://127.0.0.1:8000') + '/api/chat/', { timeout: 4000 });
+    const { data } = await axios.get(`${config.djangoBase}/api/chat/`, { timeout: 4000 });
     return res.render('chatlogs', { chats: data });
   } catch (e) {
     const chats = readFileSafe('chats.json', []);
@@ -455,45 +406,69 @@ app.get('/chatlogs', isAuthenticated, async (req, res) => {
 // Payments view
 app.get('/payments', isAuthenticated, async (req, res) => {
   try {
-    const { data } = await axios.get((process.env.DJANGO_BASE || 'http://127.0.0.1:8000') + '/api/mpesa/payments/', { timeout: 4000 });
+    const { data } = await axios.get(`${config.djangoBase}/api/mpesa/payments/`, { timeout: 4000 });
     return res.render('payments', { payments: data });
   } catch (e) {
-    const payments = readFileSafe('payments.json', []);
+    const payments = readPayments();
     return res.render('payments', { payments });
   }
 });
 
 // -------- FAQ CRUD --------
 app.get('/faqs', isAuthenticated, (req, res) => {
-  const faqs = readFileSafe('faqs.json', []);
-  res.render('faqs', { faqs, lastUpdated: readFileSafe('meta.json', {}).last_updated || null });
+  const faqs = readFaqs();
+  res.render('faqs', { faqs, lastUpdated: readMeta().last_updated || null });
 });
 app.post('/faqs/add', hasRole(['admin','staff']), (req, res) => {
-  const faqs = readFileSafe('faqs.json', []);
+  const faqs = readFaqs();
   const question = (req.body.question || '').trim(); const answer = (req.body.answer || '').trim();
-  if (question && answer) { faqs.push({ id: uuidv4(), question, answer, created_at: new Date().toISOString() }); writeFileSafe('faqs.json', faqs); const meta = readFileSafe('meta.json', {}); meta.last_updated = new Date().toISOString(); writeFileSafe('meta.json', meta); }
+  if (question && answer) { faqs.push({ id: uuidv4(), question, answer, created_at: new Date().toISOString() }); writeFaqs(faqs); const meta = readMeta(); meta.last_updated = new Date().toISOString(); writeMeta(meta); }
   res.redirect('/faqs');
 });
 app.post('/faqs/edit/:id', hasRole(['admin','staff']), (req, res) => {
-  const id = req.params.id; const faqs = readFileSafe('faqs.json', []);
+  const id = req.params.id; const faqs = readFaqs();
   const idx = faqs.findIndex(f => f.id === id); if (idx === -1) return res.redirect('/faqs');
-  faqs[idx].question = (req.body.question || '').trim(); faqs[idx].answer = (req.body.answer || '').trim(); faqs[idx].updated_at = new Date().toISOString(); writeFileSafe('faqs.json', faqs); const meta = readFileSafe('meta.json', {}); meta.last_updated = new Date().toISOString(); writeFileSafe('meta.json', meta); res.redirect('/faqs');
+  faqs[idx].question = (req.body.question || '').trim(); faqs[idx].answer = (req.body.answer || '').trim(); faqs[idx].updated_at = new Date().toISOString(); writeFaqs(faqs); const meta = readMeta(); meta.last_updated = new Date().toISOString(); writeMeta(meta); res.redirect('/faqs');
 });
 app.post('/faqs/delete/:id', hasRole(['admin']), (req, res) => {
-  const id = req.params.id; let faqs = readFileSafe('faqs.json', []); faqs = faqs.filter(f => f.id !== id); writeFileSafe('faqs.json', faqs); const meta = readFileSafe('meta.json', {}); meta.last_updated = new Date().toISOString(); writeFileSafe('meta.json', meta); res.redirect('/faqs');
+  const id = req.params.id; let faqs = readFaqs(); faqs = faqs.filter(f => f.id !== id); writeFaqs(faqs); const meta = readMeta(); meta.last_updated = new Date().toISOString(); writeMeta(meta); res.redirect('/faqs');
 });
 
 // -------- Fees CRUD --------
-app.get('/fees', isAuthenticated, (req, res) => { const fees = readFileSafe('fees.json', {}); res.render('fees', { fees, lastUpdated: readFileSafe('meta.json', {}).last_updated || null }); });
-app.post('/fees', hasRole(['admin']), (req, res) => { const updated = {}; const classes = Array.isArray(req.body.classes) ? req.body.classes : (req.body.classes ? [req.body.classes] : []); const amounts = Array.isArray(req.body.amounts) ? req.body.amounts : (req.body.amounts ? [req.body.amounts] : []); classes.forEach((cls, i) => { if (cls) updated[cls] = amounts[i] || ''; }); writeFileSafe('fees.json', updated); const meta = readFileSafe('meta.json', {}); meta.last_updated = new Date().toISOString(); writeFileSafe('meta.json', meta); res.redirect('/fees'); });
+app.get('/fees', isAuthenticated, (req, res) => {
+    const fees = readFees();
+    res.render('fees', { fees: Array.isArray(fees) ? fees : [], lastUpdated: readMeta().last_updated || null });
+});
+
+app.post('/fees', hasRole(['admin']), (req, res) => {
+    const feesData = req.body.fees || [];
+    const updatedFees = feesData.map(fee => {
+        const term1 = Number(fee.term1) || 0;
+        const term2 = Number(fee.term2) || 0;
+        const term3 = Number(fee.term3) || 0;
+        return {
+            class: fee.class,
+            term1,
+            term2,
+            term3,
+            total: term1 + term2 + term3
+        };
+    }).filter(fee => fee.class);
+
+    writeFees(updatedFees);
+    const meta = readMeta();
+    meta.last_updated = new Date().toISOString();
+    writeMeta(meta);
+    res.redirect('/fees');
+});
 
 // -------- Activities CRUD --------
-app.get('/activities', isAuthenticated, (req, res) => { const activities = readFileSafe('activities.json', {}); res.render('activities', { activities, lastUpdated: readFileSafe('meta.json', {}).last_updated || null }); });
-app.post('/activities', hasRole(['admin','staff']), (req, res) => { const updated = { opening_date: req.body.opening_date || '', closing_date: req.body.closing_date || '', parents_meeting: req.body.parents_meeting || '', school_trip: req.body.school_trip || '', exams_start: req.body.exams_start || '' }; writeFileSafe('activities.json', updated); const meta = readFileSafe('meta.json', {}); meta.last_updated = new Date().toISOString(); writeFileSafe('meta.json', meta); res.redirect('/activities'); });
+app.get('/activities', isAuthenticated, (req, res) => { const activities = readActivities(); res.render('activities', { activities, lastUpdated: readMeta().last_updated || null }); });
+app.post('/activities', hasRole(['admin','staff']), (req, res) => { const updated = { opening_date: req.body.opening_date || '', closing_date: req.body.closing_date || '', parents_meeting: req.body.parents_meeting || '', school_trip: req.body.school_trip || '', exams_start: req.body.exams_start || '' }; writeActivities(updated); const meta = readMeta(); meta.last_updated = new Date().toISOString(); writeMeta(meta); res.redirect('/activities'); });
 
 // -------- Transport CRUD --------
-app.get('/transport', isAuthenticated, (req, res) => { const transport = readFileSafe('transport.json', []); res.render('transport', { transport }); });
-app.post('/transport', hasRole(['admin']), (req, res) => { const transport = readFileSafe('transport.json', []); transport.push({ id: uuidv4(), route: req.body.route || '', courts: req.body.courts || '', amount: req.body.amount || '' }); writeFileSafe('transport.json', transport); const meta = readFileSafe('meta.json', {}); meta.last_updated = new Date().toISOString(); writeFileSafe('meta.json', meta); res.redirect('/transport'); });
+app.get('/transport', isAuthenticated, (req, res) => { const transport = readTransportFees(); res.render('transport', { transport }); });
+app.post('/transport', hasRole(['admin']), (req, res) => { const transport = readTransportFees(); transport.push({ id: uuidv4(), route: req.body.route || '', courts: req.body.courts || '', amount: req.body.amount || '' }); writeFileSafe('transport.json', transport); const meta = readMeta(); meta.last_updated = new Date().toISOString(); writeMeta(meta); res.redirect('/transport'); });
 
 // -------- Broadcast/contacts --------
 app.post('/broadcast', hasRole(['admin','staff']), async (req, res) => {
@@ -558,14 +533,13 @@ app.post('/api/mpesa/callback', (req, res) => {
   }
 });
 
-app.get('/api/payments', (req, res) => { res.json(readFileSafe('payments.json', [])); });
+app.get('/api/payments', (req, res) => { res.json(readPayments()); });
 
 // ---------- Start server ----------
-const PORT = process.env.PORT || 3000;
 (async () => {
   try {
     client.initialize();
-    app.listen(PORT, () => console.log(`🌍 Dashboard + Bot running on http://localhost:${PORT} (PORT env: ${process.env.PORT || 'not set'})`));
+    app.listen(config.port, () => console.log(`🌍 Dashboard + Bot running on http://localhost:${config.port} (PORT env: ${process.env.PORT || 'not set'})`));
   } catch (e) {
     console.error('Failed to start:', e?.message || e);
     process.exit(1);

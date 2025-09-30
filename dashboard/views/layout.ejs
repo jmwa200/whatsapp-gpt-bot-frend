@@ -1,35 +1,72 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
-  <title>Dashboard</title>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        body {
+            background-color: #f8f9fa;
+        }
+        .sidebar {
+            background-color: #fff;
+            height: 100vh;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 250px;
+            padding-top: 20px;
+            border-right: 1px solid #dee2e6;
+        }
+        .sidebar .nav-link {
+            color: #333;
+            font-size: 1.1em;
+            margin: 5px 0;
+            transition: all 0.3s;
+        }
+        .sidebar .nav-link:hover, .sidebar .nav-link.active {
+            color: #0d6efd;
+            background-color: #e9ecef;
+            border-radius: 5px;
+        }
+        .sidebar .nav-link .fa-fw {
+            margin-right: 10px;
+        }
+        .content {
+            margin-left: 260px;
+            padding: 20px;
+        }
+        .navbar {
+            background-color: #fff;
+            border-bottom: 1px solid #dee2e6;
+        }
+    </style>
 </head>
 <body>
-  <div class="container-fluid">
-    <div class="row">
-      <!-- Sidebar -->
-      <div class="col-3 bg-light vh-100 p-3">
-        <h4>📚 School Dashboard</h4>
+    <div class="sidebar">
+        <h4 class="px-3">📚 School Dashboard</h4>
         <ul class="nav flex-column">
-          <li class="nav-item"><a href="/" class="nav-link">🏠 Home</a></li>
-          <li class="nav-item"><a href="/business" class="nav-link">🏢 Business Info</a></li>
-          <li class="nav-item"><a href="/faqs" class="nav-link">❓ FAQs</a></li>
-          <li class="nav-item"><a href="/fees" class="nav-link">💰 School Fees</a></li>
-          <li class="nav-item"><a class="nav-link" href="/dashboard/transport">Transport Fees</a></li>
-          <li class="nav-item"><a href="/activities" class="nav-link">📅 Activities</a></li>
-          <li class="nav-item"><a href="/chatlogs" class="nav-link">💬 Chat Logs</a></li>
-          <li class="nav-item"><a href="/payments" class="nav-link">💳 Payments</a></li>
-          <li class="nav-item"><a href="/broadcast" class="nav-link">📢 Broadcast</a></li>
-          <li class="nav-item"><a href="/qr" class="nav-link">📱 WhatsApp QR</a></li>
+            <li class="nav-item"><a href="/" class="nav-link"><i class="fas fa-home fa-fw"></i> Home</a></li>
+            <li class="nav-item"><a href="/business" class="nav-link"><i class="fas fa-briefcase fa-fw"></i> Business Info</a></li>
+            <li class="nav-item"><a href="/faqs" class="nav-link"><i class="fas fa-question-circle fa-fw"></i> FAQs</a></li>
+            <li class="nav-item"><a href="/fees" class="nav-link"><i class="fas fa-dollar-sign fa-fw"></i> School Fees</a></li>
+            <li class="nav-item"><a href="/transport" class="nav-link"><i class="fas fa-bus fa-fw"></i> Transport Fees</a></li>
+            <li class="nav-item"><a href="/activities" class="nav-link"><i class="fas fa-calendar-alt fa-fw"></i> Activities</a></li>
+            <li class="nav-item"><a href="/chatlogs" class="nav-link"><i class="fas fa-comments fa-fw"></i> Chat Logs</a></li>
+            <li class="nav-item"><a href="/payments" class="nav-link"><i class="fas fa-credit-card fa-fw"></i> Payments</a></li>
+            <li class="nav-item"><a href="/broadcast" class="nav-link"><i class="fas fa-bullhorn fa-fw"></i> Broadcast</a></li>
+            <li class="nav-item"><a href="/qr" class="nav-link"><i class="fas fa-qrcode fa-fw"></i> WhatsApp QR</a></li>
+            <li class="nav-item mt-auto"><a href="/logout" class="nav-link"><i class="fas fa-sign-out-alt fa-fw"></i> Logout</a></li>
         </ul>
-      </div>
-
-      <!-- Main content -->
-      <div class="col-9 p-4">
-        <%- body %>
-      </div>
     </div>
-  </div>
+
+    <div class="content">
+        <%- body %>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 </body>
 </html>
 
